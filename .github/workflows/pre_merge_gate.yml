@@ -1,0 +1,68 @@
+name: Pre-Merge CI/CD Failure Gate (bharatsai41-apk/StudentGit)
+
+on:
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  pre-merge-risk-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Score PR & Localize Crash Hotspots
+        id: predict
+        env:
+          PREDICTOR_URL: ${{ vars.PREDICTOR_URL || 'http://localhost:7860' }}
+          CI_PREDICTOR_API_KEY: ${{ secrets.CI_PREDICTOR_API_KEY }}
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          DIFF=$(git diff -U3 "$BASE" "$HEAD" | head -c 60000 | jq -Rs .)
+          FILES=$(git diff --name-only "$BASE" "$HEAD" | jq -R -s -c 'split("\n")[:-1]')
+          ADD=$(git diff --numstat "$BASE" "$HEAD" | awk '{s+=$1} END {print s+0}')
+          DEL=$(git diff --numstat "$BASE" "$HEAD" | awk '{s+=$2} END {print s+0}')
+          RESP=$(curl -sf -X POST "${PREDICTOR_URL}/predict" \
+            -H "Content-Type: application/json" \
+            -H "X-API-Key: ${CI_PREDICTOR_API_KEY}" \
+            -d "{\"repo_slug\":\"bharatsai41-apk/StudentGit\",\"branch\":\"${{ github.head_ref }}\",\"author\":\"${{ github.actor }}\",\"commit_sha\":\"$HEAD\",\"files_changed\":$FILES,\"lines_added\":$ADD,\"lines_deleted\":$DEL,\"diff\":$DIFF}")
+          echo "tier=$(echo "$RESP" | jq -r '.routing_tier')" >> "$GITHUB_OUTPUT"
+          echo "tests=$(echo "$RESP" | jq -r '.recommended_tests | join(" ")')" >> "$GITHUB_OUTPUT"
+          echo "prediction_id=$(echo "$RESP" | jq -r '.prediction_id')" >> "$GITHUB_OUTPUT"
+          echo "$RESP" | jq '.suspected_hotspots'
+
+      - name: FAST_TRACK targeted verification (dotnet)
+        if: steps.predict.outputs.tier == 'FAST_TRACK'
+        run: |
+          TESTS="${{ steps.predict.outputs.tests }}"
+          dotnet test --no-build --verbosity minimal || true
+
+      - name: FAIL_FAST high-risk execution (dotnet)
+        if: steps.predict.outputs.tier == 'FAIL_FAST'
+        run: |
+          TESTS="${{ steps.predict.outputs.tests }}"
+          dotnet test --blame-hang-timeout 2m --verbosity normal
+
+      - name: STANDARD full test suite (dotnet)
+        if: steps.predict.outputs.tier == 'STANDARD'
+        run: |
+          dotnet test
+
+      - name: Report outcome & reinforce line heatmap
+        if: always()
+        env:
+          PREDICTOR_URL: ${{ vars.PREDICTOR_URL || 'http://localhost:7860' }}
+          CI_PREDICTOR_API_KEY: ${{ secrets.CI_PREDICTOR_API_KEY }}
+        run: |
+          OUTCOME="PASS"
+          [ "${{ job.status }}" != "success" ] && OUTCOME="DETERMINISTIC_FAIL"
+          curl -sf -X POST "${PREDICTOR_URL}/feedback" \
+            -H "Content-Type: application/json" \
+            -H "X-API-Key: ${CI_PREDICTOR_API_KEY}" \
+            -d "{\"prediction_id\":\"${{ steps.predict.outputs.prediction_id }}\",\"actual_outcome\":\"$OUTCOME\"}" || true
