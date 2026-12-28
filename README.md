@@ -1,4 +1,4 @@
-<!-- markdownlint-disable -->
+
 # StudentGit Engine v2.0.1
 
 [![Platform: Windows/Linux/macOS](https://shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/bharatsai41-apk/StudentGit/releases)
